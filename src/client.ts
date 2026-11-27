@@ -33,3 +33,8 @@ export const hostConnectors = (host: Host): Record<Provider, Connector> => ({
   github: cli(host, "github"),
   cloudflare: cli(host, "cloudflare"),
 });
+
+export const client = () => {
+  const host = desktopHost();
+  return host ? { host, connectors: hostConnectors(host) } : {};
+};
