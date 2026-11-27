@@ -1,6 +1,6 @@
 {
   "name": "tauri-runner",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Runs a dashboard as a Tauri desktop app: signs in to GitHub and Cloudflare from native code and keeps their tokens in the system's credential store. Knows no project.",
   "type": "module",
@@ -9,11 +9,12 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "check": "vp check"
+    "check": "vp check",
+    "postinstall": "node -e \"try{require('../../link-siblings.cjs')}catch(e){if(e.code!=='MODULE_NOT_FOUND')throw e}\""
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.5",
-    "saastemlycrm-design-system": "git+https://github.com/MahmoodKhalil57/saastemlycrm-design-system.git#v1.0.0"
+    "saastemlycrm-design-system": "git+https://github.com/MahmoodKhalil57/saastemlycrm-design-system.git#v1.0.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
