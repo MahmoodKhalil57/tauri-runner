@@ -1,0 +1,34 @@
+{
+  "name": "tauri-runner",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Runs a dashboard as a Tauri desktop app: signs in to GitHub and Cloudflare from native code and keeps their tokens in the system's credential store. Knows no project.",
+  "type": "module",
+  "exports": {
+    "./client": "./src/client.ts",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "check": "vp check"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.12.5",
+    "saastemlycrm-design-system": "link:saastemlycrm-design-system"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "~7.0.2",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8000",
+    "vite-plus": "1.7.0"
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8000"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "bun",
+      "version": "1.4.5",
+      "onFail": "download"
+    }
+  }
+}
