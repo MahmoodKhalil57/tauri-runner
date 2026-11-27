@@ -3,7 +3,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const root = process.cwd();
-const out = path.join(root, "src-tauri");
+const app = path.join(root, "node_modules", ".cache", "tauri-runner");
+const out = path.join(app, "src-tauri");
+const rel = (to: string) => path.relative(out, to).split(path.sep).join("/");
+const bin = path.join(root, "node_modules", ".bin", "tauri");
 const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as {
   name: string;
   version?: string;
@@ -65,15 +68,15 @@ write(
   "tauri.conf.json",
   JSON.stringify(
     {
-      $schema: "../node_modules/@tauri-apps/cli/config.schema.json",
+      $schema: rel(path.join(root, "node_modules/@tauri-apps/cli/config.schema.json")),
       productName: title,
       version: pkg.version ?? "0.1.0",
       identifier: `com.${crateName.replace(/_/g, "")}.desktop`,
       build: {
-        frontendDist: "../dist-desktop",
+        frontendDist: rel(path.join(root, "dist-desktop")),
         devUrl: "http://localhost:5299",
-        beforeDevCommand: "bun run desktop:web",
-        beforeBuildCommand: "bun run desktop:web:build",
+        beforeDevCommand: { script: "bun run desktop:web", cwd: root },
+        beforeBuildCommand: { script: "bun run desktop:web:build", cwd: root },
       },
       app: {
         windows: [
@@ -94,7 +97,17 @@ write(
 
 const icon = path.join(root, "public/icons/icon-512.png");
 if (!existsSync(path.join(out, "icons/icon.ico")) && existsSync(icon)) {
-  const run = spawnSync("tauri", ["icon", icon], { cwd: root, stdio: "inherit", shell: true });
+  const run = spawnSync(bin, ["icon", icon, "-o", path.join(out, "icons")], {
+    cwd: root,
+    stdio: "inherit",
+    shell: true,
+  });
   if (run.status !== 0) process.exit(run.status ?? 1);
 }
-console.log(`src-tauri is ready for ${title}${tag ? ` with tauri-runner ${tag}` : ""}.`);
+console.log(`The desktop shell for ${title} is ready${tag ? ` with tauri-runner ${tag}` : ""}.`);
+
+const command = process.argv[2];
+if (command === "dev" || command === "build") {
+  const run = spawnSync(bin, [command, ...process.argv.slice(3)], { cwd: app, stdio: "inherit", shell: true });
+  process.exit(run.status ?? 1);
+}
