@@ -1,6 +1,6 @@
 [package]
 name = "tauri-runner"
-version = "1.0.1"
+version = "1.0.2"
 description = "Runs a dashboard as a Tauri desktop app: connects through the GitHub and Cloudflare CLIs and reads local project folders."
 edition = "2024"
 rust-version = "1.90"
@@ -17,3 +17,4 @@ tauri-plugin-opener = "2.7.3"
 thiserror = "2.0.21"
 log = "0.4"
 tauri-plugin-log = "2"
+base64 = "0.23.1"

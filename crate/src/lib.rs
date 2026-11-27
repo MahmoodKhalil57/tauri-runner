@@ -320,6 +320,60 @@ fn scan(folder: &str) -> Outcome<Vec<LocalProject>> {
     Ok(projects)
 }
 
+#[derive(Serialize)]
+pub struct Replaced {
+    commit: String,
+}
+
+fn run_git(dir: &std::path::Path, args: &[&str]) -> Outcome<String> {
+    let mut c = Command::new("git");
+    c.arg("-C").arg(dir).args(args).stdin(Stdio::null());
+    hide(&mut c);
+    let out = c.output()?;
+    let said = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    if out.status.success() {
+        Ok(said(&out.stdout))
+    } else {
+        let err = said(&out.stderr);
+        fail(if err.is_empty() { said(&out.stdout) } else { err })
+    }
+}
+
+fn replace(folder: &str, path: &str, base64: &str, message: &str) -> Outcome<Replaced> {
+    use base64::Engine as _;
+    let root = std::path::Path::new(folder);
+    if !root.join(".git").exists() {
+        return fail(format!("{folder} isn't a git repository on this computer."));
+    }
+    let rel = std::path::Path::new(path);
+    let safe = path.starts_with("public/")
+        && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !safe {
+        return fail("OmniSaaS only replaces files inside a project's public folder.");
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64)
+        .map_err(|_| Error::Message("The uploaded file couldn't be read.".into()))?;
+    std::fs::write(root.join(rel), bytes)?;
+    run_git(root, &["add", "--", path])?;
+    if run_git(root, &["diff", "--cached", "--quiet", "--", path]).is_ok() {
+        return fail(format!("The new {path} is the same as the live one, so there was nothing to change."));
+    }
+    run_git(root, &["commit", "-m", message, "--", path])?;
+    let commit = run_git(root, &["rev-parse", "HEAD"])?;
+    run_git(root, &["push"]).map_err(|e| {
+        Error::Message(format!("Committed {} but couldn't push it to GitHub: {e}", &commit[..7.min(commit.len())]))
+    })?;
+    Ok(Replaced { commit })
+}
+
+#[tauri::command]
+async fn replace_file(folder: String, path: String, base64: String, message: String) -> Outcome<Replaced> {
+    tauri::async_runtime::spawn_blocking(move || replace(&folder, &path, &base64, &message))
+        .await
+        .map_err(|e| Error::Message(format!("The replacement stopped: {e}")))?
+}
+
 #[tauri::command]
 async fn scan_projects(folder: String) -> Outcome<Vec<LocalProject>> {
     tauri::async_runtime::spawn_blocking(move || scan(&folder))
@@ -331,7 +385,14 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(Pending::default())
-        .invoke_handler(tauri::generate_handler![connection_status, login_begin, login_finish, open_url, scan_projects])
+        .invoke_handler(tauri::generate_handler![
+            connection_status,
+            login_begin,
+            login_finish,
+            open_url,
+            scan_projects,
+            replace_file
+        ])
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(tauri_plugin_log::Builder::default().level(log::LevelFilter::Info).build())?;

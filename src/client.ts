@@ -20,15 +20,16 @@ export type Host = (command: string, args?: Record<string, unknown>) => Promise<
 export const desktopHost = (): Host | undefined =>
   inDesktopApp() ? (command, args) => invoke(command, args) : undefined;
 
-const cli = (provider: Provider): Connector => ({
-  status: async () => status(await invoke<Reply>("connection_status", { provider })),
+const cli = (host: Host, provider: Provider): Connector => ({
+  status: async () => status((await host("connection_status", { provider })) as Reply),
   connect: async (show) => {
-    const step = await invoke<{ code: string; url: string }>("login_begin", { provider });
-    show({ kind: "code", code: step.code, url: step.url, open: () => void invoke("open_url", { url: step.url }) });
-    return status(await invoke<Reply>("login_finish", { provider }));
+    const step = (await host("login_begin", { provider })) as { code: string; url: string };
+    show({ kind: "code", code: step.code, url: step.url, open: () => void host("open_url", { url: step.url }) });
+    return status((await host("login_finish", { provider })) as Reply);
   },
 });
 
-export function desktopConnectors(): Record<Provider, Connector> | undefined {
-  return inDesktopApp() ? { github: cli("github"), cloudflare: cli("cloudflare") } : undefined;
-}
+export const hostConnectors = (host: Host): Record<Provider, Connector> => ({
+  github: cli(host, "github"),
+  cloudflare: cli(host, "cloudflare"),
+});

@@ -3825,8 +3825,9 @@ dependencies = [
 
 [[package]]
 name = "tauri-runner"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
+ "base64 0.23.1",
  "log",
  "serde",
  "serde_json",
