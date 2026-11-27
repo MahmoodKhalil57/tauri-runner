@@ -263,6 +263,35 @@ pub struct LocalProject {
     remote: Option<String>,
     branch: Option<String>,
     files: Vec<LocalFile>,
+    texts: Vec<LocalText>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalText {
+    path: String,
+    text: String,
+}
+
+fn texts_under(root: &std::path::Path, dir: &std::path::Path, ext: &str, out: &mut Vec<LocalText>) -> std::io::Result<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            if entry.file_name() != "node_modules" {
+                texts_under(root, &path, ext, out)?;
+            }
+        } else if kind.is_file() && path.extension().is_some_and(|e| e == ext) {
+            let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            out.push(LocalText { path: rel, text: std::fs::read_to_string(&path)? });
+        }
+    }
+    Ok(())
 }
 
 fn git(dir: &std::path::Path, args: &[&str]) -> Option<String> {
@@ -315,6 +344,12 @@ fn scan(folder: &str) -> Outcome<Vec<LocalProject>> {
             remote: git(&path, &["remote", "get-url", "origin"]),
             branch: git(&path, &["branch", "--show-current"]),
             files,
+            texts: {
+                let mut texts = Vec::new();
+                texts_under(&path, &path.join("messages"), "json", &mut texts)?;
+                texts_under(&path, &path.join("features"), "feature", &mut texts)?;
+                texts
+            },
         });
     }
     Ok(projects)
