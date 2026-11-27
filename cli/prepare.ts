@@ -12,7 +12,7 @@ const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as
   version?: string;
   dependencies?: Record<string, string>;
 };
-const brandingFile = path.join(root, "src/seed/globals/branding.json");
+const brandingFile = path.join(root, "base-seed/globals/branding.json");
 const branding = existsSync(brandingFile) ? (JSON.parse(readFileSync(brandingFile, "utf8")) as { name?: string }) : {};
 const title = branding.name ?? pkg.name;
 const spec = pkg.dependencies?.["tauri-runner"] ?? "";
