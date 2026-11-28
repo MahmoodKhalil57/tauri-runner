@@ -424,8 +424,9 @@ fn scan(folder: &str) -> Outcome<Vec<LocalProject>> {
             files,
             texts: {
                 let mut texts = Vec::new();
-                texts_under(&path, &path.join("messages"), "json", &mut texts)?;
-                texts_under(&path, &path.join("features"), "feature", &mut texts)?;
+                for dir in ["messages", "test-sm", "tour-sm"] {
+                    texts_under(&path, &path.join(dir), "json", &mut texts)?;
+                }
                 texts
             },
         });
@@ -510,6 +511,549 @@ async fn scan_projects(folder: String) -> Outcome<Vec<LocalProject>> {
         .map_err(|e| Error::Message(format!("The scan stopped: {e}")))?
 }
 
+async fn blocking<T: Send + 'static>(
+    what: &'static str,
+    job: impl FnOnce() -> Outcome<T> + Send + 'static,
+) -> Outcome<T> {
+    tauri::async_runtime::spawn_blocking(job)
+        .await
+        .map_err(|e| Error::Message(format!("{what} stopped: {e}")))?
+}
+
+fn repo(folder: &str) -> Outcome<&std::path::Path> {
+    let root = std::path::Path::new(folder);
+    if !root.join(".git").exists() {
+        return fail(format!("{folder} isn't a git repository on this computer."));
+    }
+    Ok(root)
+}
+
+#[derive(Serialize, Debug, PartialEq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Area {
+    Staged,
+    Unstaged,
+    Untracked,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Change {
+    path: String,
+    area: Area,
+    status: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Head {
+    sha: String,
+    subject: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Stash {
+    index: u32,
+    message: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Branch {
+    name: String,
+    current: bool,
+    remote: bool,
+    upstream: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitState {
+    branch: Option<String>,
+    upstream: Option<String>,
+    ahead: u32,
+    behind: u32,
+    head: Option<Head>,
+    changes: Vec<Change>,
+    stashes: Vec<Stash>,
+    branches: Vec<Branch>,
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct Porcelain {
+    branch: Option<String>,
+    upstream: Option<String>,
+    ahead: u32,
+    behind: u32,
+    changes: Vec<Change>,
+}
+
+impl Porcelain {
+    fn push(&mut self, path: &str, area: Area, status: char) {
+        self.changes.push(Change {
+            path: path.to_string(),
+            area,
+            status: status.to_string(),
+        });
+    }
+
+    fn tracked(&mut self, xy: &str, path: &str) {
+        let mut codes = xy.chars();
+        if let Some(x) = codes.next().filter(|&c| c != '.') {
+            self.push(path, Area::Staged, x);
+        }
+        if let Some(y) = codes.next().filter(|&c| c != '.') {
+            self.push(path, Area::Unstaged, y);
+        }
+    }
+}
+
+fn parse_status(text: &str) -> Porcelain {
+    let mut p = Porcelain::default();
+    let mut items = text.split('\0');
+    while let Some(item) = items.next() {
+        if let Some(header) = item.strip_prefix("# ") {
+            if let Some(v) = header.strip_prefix("branch.head ") {
+                p.branch = (v != "(detached)").then(|| v.to_string());
+            } else if let Some(v) = header.strip_prefix("branch.upstream ") {
+                p.upstream = Some(v.to_string());
+            } else if let Some(v) = header.strip_prefix("branch.ab ") {
+                for part in v.split(' ') {
+                    if let Some(n) = part.strip_prefix('+') {
+                        p.ahead = n.parse().unwrap_or(0);
+                    } else if let Some(n) = part.strip_prefix('-') {
+                        p.behind = n.parse().unwrap_or(0);
+                    }
+                }
+            }
+            continue;
+        }
+        match item.split_once(' ') {
+            Some(("1", rest)) => {
+                let f: Vec<&str> = rest.splitn(8, ' ').collect();
+                if f.len() == 8 {
+                    p.tracked(f[0], f[7]);
+                }
+            }
+            Some(("2", rest)) => {
+                let f: Vec<&str> = rest.splitn(9, ' ').collect();
+                items.next();
+                if f.len() == 9 {
+                    p.tracked(f[0], f[8]);
+                }
+            }
+            Some(("u", rest)) => {
+                let f: Vec<&str> = rest.splitn(10, ' ').collect();
+                if f.len() == 10 {
+                    p.push(f[9], Area::Unstaged, 'U');
+                }
+            }
+            Some(("?", path)) => p.push(path, Area::Untracked, '?'),
+            _ => {}
+        }
+    }
+    p
+}
+
+fn parse_stashes(text: &str) -> Vec<Stash> {
+    text.lines()
+        .filter_map(|line| {
+            let (name, message) = line.split_once('\0')?;
+            let index = name
+                .strip_prefix("stash@{")?
+                .strip_suffix('}')?
+                .parse()
+                .ok()?;
+            Some(Stash {
+                index,
+                message: message.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn parse_branches(text: &str) -> Vec<Branch> {
+    text.lines()
+        .filter_map(|line| {
+            let mut f = line.split('\0');
+            let refname = f.next()?;
+            let current = f.next() == Some("*");
+            let upstream = f.next().filter(|u| !u.is_empty()).map(str::to_string);
+            let (name, remote) = if let Some(n) = refname.strip_prefix("refs/heads/") {
+                (n, false)
+            } else {
+                let n = refname.strip_prefix("refs/remotes/")?;
+                if n.ends_with("/HEAD") {
+                    return None;
+                }
+                (n, true)
+            };
+            Some(Branch {
+                name: name.to_string(),
+                current,
+                remote,
+                upstream,
+            })
+        })
+        .collect()
+}
+
+fn state(folder: &str) -> Outcome<GitState> {
+    let root = repo(folder)?;
+    let p = parse_status(&run_git(
+        root,
+        &["status", "--porcelain=v2", "--branch", "-z"],
+    )?);
+    let head = run_git(root, &["log", "-1", "--format=%H%x00%s"])
+        .ok()
+        .and_then(|t| {
+            let (sha, subject) = t.split_once('\0')?;
+            Some(Head {
+                sha: sha.to_string(),
+                subject: subject.to_string(),
+            })
+        });
+    let stashes = parse_stashes(&run_git(root, &["stash", "list", "--format=%gd%x00%s"])?);
+    let branches = parse_branches(&run_git(
+        root,
+        &[
+            "branch",
+            "-a",
+            "--format=%(refname)%00%(HEAD)%00%(upstream:short)",
+        ],
+    )?);
+    Ok(GitState {
+        branch: p.branch,
+        upstream: p.upstream,
+        ahead: p.ahead,
+        behind: p.behind,
+        head,
+        changes: p.changes,
+        stashes,
+        branches,
+    })
+}
+
+#[tauri::command]
+async fn git_state(folder: String) -> Outcome<GitState> {
+    blocking("The git check", move || state(&folder)).await
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum GitAction {
+    Stage { paths: Vec<String> },
+    Unstage { paths: Vec<String> },
+    Commit { message: String },
+    Push,
+    Pull,
+    Fetch,
+    Stash { message: String },
+    StashApply { index: u32 },
+    StashDrop { index: u32 },
+    Switch { branch: String },
+    CreateBranch { branch: String },
+    Tag { name: String },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitOutput {
+    output: String,
+}
+
+fn safe_relative(path: &str) -> bool {
+    !path.is_empty()
+        && std::path::Path::new(path).components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+}
+
+fn safe_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('-')
+}
+
+fn git_said(dir: &std::path::Path, args: &[&str]) -> Outcome<String> {
+    let mut c = Command::new("git");
+    c.arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null());
+    hide(&mut c);
+    let out = c.output()?;
+    let text = [&out.stdout, &out.stderr]
+        .iter()
+        .map(|b| String::from_utf8_lossy(b).trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if out.status.success() {
+        Ok(text)
+    } else if text.is_empty() {
+        fail(format!("git {} didn't work.", args.join(" ")))
+    } else {
+        fail(text)
+    }
+}
+
+fn with_paths<'a>(head: &[&'a str], paths: &'a [String]) -> Outcome<Vec<&'a str>> {
+    if paths.is_empty() {
+        return fail("Choose at least one file.");
+    }
+    if let Some(bad) = paths.iter().find(|p| !safe_relative(p)) {
+        return fail(format!("{bad} isn't a file inside the project."));
+    }
+    Ok(head
+        .iter()
+        .copied()
+        .chain(paths.iter().map(String::as_str))
+        .collect())
+}
+
+fn named(name: &str) -> Outcome<&str> {
+    if safe_name(name) {
+        Ok(name)
+    } else {
+        fail(format!("\"{name}\" can't be used as a name."))
+    }
+}
+
+fn act(folder: &str, action: GitAction) -> Outcome<GitOutput> {
+    let root = repo(folder)?;
+    let output = match &action {
+        GitAction::Stage { paths } => git_said(root, &with_paths(&["add", "--"], paths)?)?,
+        GitAction::Unstage { paths } => {
+            git_said(root, &with_paths(&["restore", "--staged", "--"], paths)?)?
+        }
+        GitAction::Commit { message } => {
+            if message.trim().is_empty() {
+                return fail("Write a commit message first.");
+            }
+            git_said(root, &["commit", "-m", message])?
+        }
+        GitAction::Push => {
+            if run_git(
+                root,
+                &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+            )
+            .is_ok()
+            {
+                git_said(root, &["push"])?
+            } else {
+                let branch = run_git(root, &["branch", "--show-current"])?;
+                if branch.is_empty() {
+                    return fail("Switch to a branch before pushing.");
+                }
+                git_said(root, &["push", "-u", "origin", &branch])?
+            }
+        }
+        GitAction::Pull => git_said(root, &["pull", "--ff-only"])?,
+        GitAction::Fetch => git_said(root, &["fetch", "--prune"])?,
+        GitAction::Stash { message } => git_said(root, &["stash", "push", "-u", "-m", message])?,
+        GitAction::StashApply { index } => {
+            git_said(root, &["stash", "apply", &format!("stash@{{{index}}}")])?
+        }
+        GitAction::StashDrop { index } => {
+            git_said(root, &["stash", "drop", &format!("stash@{{{index}}}")])?
+        }
+        GitAction::Switch { branch } => git_said(root, &["switch", named(branch)?])?,
+        GitAction::CreateBranch { branch } => git_said(root, &["switch", "-c", named(branch)?])?,
+        GitAction::Tag { name } => {
+            let name = named(name)?;
+            let tagged = git_said(root, &["tag", name])?;
+            let pushed = git_said(root, &["push", "origin", name])?;
+            [tagged, pushed]
+                .into_iter()
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    };
+    Ok(GitOutput { output })
+}
+
+#[tauri::command]
+async fn git_do(folder: String, action: GitAction) -> Outcome<GitOutput> {
+    blocking("The git action", move || act(&folder, action)).await
+}
+
+const TEXT_DIRS: [&str; 6] = [
+    "messages",
+    "payloadcms-config-backend",
+    "payloadcms-config-frontend",
+    "business-sm",
+    "test-sm",
+    "tour-sm",
+];
+
+const SIGN_OFF: &str = "sign-off.json";
+
+fn project(folder: &str) -> Outcome<&std::path::Path> {
+    let root = std::path::Path::new(folder);
+    if !root.is_dir() {
+        return fail(format!("{folder} isn't a folder on this computer."));
+    }
+    Ok(root)
+}
+
+fn texts_of(folder: &str) -> Outcome<Vec<LocalText>> {
+    let root = project(folder)?;
+    let mut texts = Vec::new();
+    for dir in TEXT_DIRS {
+        texts_under(root, &root.join(dir), "json", &mut texts)?;
+    }
+    let sign_off = root.join(SIGN_OFF);
+    if sign_off.is_file() {
+        texts.push(LocalText {
+            path: SIGN_OFF.to_string(),
+            text: std::fs::read_to_string(sign_off)?,
+        });
+    }
+    Ok(texts)
+}
+
+#[tauri::command]
+async fn read_texts(folder: String) -> Outcome<Vec<LocalText>> {
+    blocking("Reading the texts", move || texts_of(&folder)).await
+}
+
+fn writable(path: &str) -> bool {
+    if path == SIGN_OFF {
+        return true;
+    }
+    let parts: Vec<_> = std::path::Path::new(path).components().collect();
+    parts.len() > 1
+        && path.ends_with(".json")
+        && parts
+            .iter()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        && TEXT_DIRS
+            .iter()
+            .any(|d| parts[0].as_os_str() == std::ffi::OsStr::new(d))
+}
+
+fn write(folder: &str, path: &str, text: &str) -> Outcome<()> {
+    let root = project(folder)?;
+    if !writable(path) {
+        return fail(format!(
+            "OmniSaaS only writes JSON files inside {} or {SIGN_OFF}.",
+            TEXT_DIRS.join(", ")
+        ));
+    }
+    let target = root.join(path);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(target, text)?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn write_text(folder: String, path: String, text: String) -> Outcome<()> {
+    blocking("Saving the text", move || write(&folder, &path, &text)).await
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Tool {
+    Checks,
+    Features,
+    Gate,
+    SignOff { ids: Vec<String>, by: String },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolRun {
+    ok: bool,
+    output: String,
+}
+
+fn tail(text: &str, keep: usize) -> String {
+    let count = text.chars().count();
+    text.chars().skip(count.saturating_sub(keep)).collect()
+}
+
+fn forward(pipe: impl std::io::Read + Send + 'static, tx: std::sync::mpsc::Sender<String>) {
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(pipe);
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line).unwrap_or(0) > 0 {
+            let text = String::from_utf8_lossy(&line).trim_end().to_string();
+            if tx.send(text).is_err() {
+                break;
+            }
+            line.clear();
+        }
+    });
+}
+
+fn tool_command(tool: &Tool) -> Outcome<(&'static str, Vec<String>)> {
+    let own = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    Ok(match tool {
+        Tool::Checks => ("bun", own(&["run", "test:checks"])),
+        Tool::Features => ("bun", own(&["run", "test:features"])),
+        Tool::Gate => ("node", own(&["node_modules/test-runner/cli/gate.ts", "."])),
+        Tool::SignOff { ids, by } => {
+            if ids.is_empty() {
+                return fail("Choose at least one item to sign off.");
+            }
+            if let Some(bad) = ids.iter().chain([by]).find(|v| !safe_name(v)) {
+                return fail(format!("\"{bad}\" can't be used in a sign-off."));
+            }
+            let mut args = own(&["node_modules/test-runner/cli/sign-off.ts", "."]);
+            args.extend(ids.iter().cloned());
+            args.extend(["--by".to_string(), by.clone()]);
+            ("node", args)
+        }
+    })
+}
+
+fn run_program(folder: &str, tool: &Tool) -> Outcome<ToolRun> {
+    let root = project(folder)?;
+    let (program, args) = tool_command(tool)?;
+    let mut c = Command::new(program);
+    c.args(&args)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide(&mut c);
+    let mut child = c.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Error::Message(format!(
+                "{program} isn't installed or isn't on the PATH, so OmniSaaS can't run it."
+            ))
+        } else {
+            e.into()
+        }
+    })?;
+    let (tx, rx) = channel();
+    if let Some(out) = child.stdout.take() {
+        forward(out, tx.clone());
+    }
+    if let Some(err) = child.stderr.take() {
+        forward(err, tx.clone());
+    }
+    drop(tx);
+    let output = rx.iter().collect::<Vec<_>>().join("\n");
+    let status = child.wait()?;
+    Ok(ToolRun {
+        ok: status.success(),
+        output: tail(&output, 4000),
+    })
+}
+
+#[tauri::command]
+async fn run_tool(folder: String, tool: Tool) -> Outcome<ToolRun> {
+    blocking("The tool", move || run_program(&folder, &tool)).await
+}
+
 pub fn run(context: tauri::Context<tauri::Wry>) {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -520,7 +1064,12 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             login_finish,
             open_url,
             scan_projects,
-            replace_file
+            replace_file,
+            git_state,
+            git_do,
+            read_texts,
+            write_text,
+            run_tool
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -534,4 +1083,159 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
         })
         .run(context)
         .expect("error while running OmniSaaS");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(path: &str, area: Area, status: &str) -> Change {
+        Change {
+            path: path.to_string(),
+            area,
+            status: status.to_string(),
+        }
+    }
+
+    #[test]
+    fn branch_header_with_ahead_and_behind() {
+        let p = parse_status(
+            "# branch.oid abc\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -3\0",
+        );
+        assert_eq!(p.branch.as_deref(), Some("main"));
+        assert_eq!(p.upstream.as_deref(), Some("origin/main"));
+        assert_eq!((p.ahead, p.behind), (2, 3));
+        assert!(p.changes.is_empty());
+    }
+
+    #[test]
+    fn detached_head_has_no_branch() {
+        let p = parse_status("# branch.oid abc\0# branch.head (detached)\0");
+        assert_eq!(p.branch, None);
+        assert_eq!(p.upstream, None);
+    }
+
+    #[test]
+    fn staged_and_unstaged_file_gives_two_entries() {
+        let p = parse_status("1 MM N... 100644 100644 100644 aaa bbb src/a file.ts\0");
+        assert_eq!(
+            p.changes,
+            vec![
+                change("src/a file.ts", Area::Staged, "M"),
+                change("src/a file.ts", Area::Unstaged, "M"),
+            ]
+        );
+    }
+
+    #[test]
+    fn untracked_file() {
+        let p = parse_status("? notes/new.json\0");
+        assert_eq!(
+            p.changes,
+            vec![change("notes/new.json", Area::Untracked, "?")]
+        );
+    }
+
+    #[test]
+    fn rename_uses_new_path_and_skips_original() {
+        let p = parse_status(
+            "2 R. N... 100644 100644 100644 aaa bbb R100 new.json\0old.json\0? other.txt\0",
+        );
+        assert_eq!(
+            p.changes,
+            vec![
+                change("new.json", Area::Staged, "R"),
+                change("other.txt", Area::Untracked, "?"),
+            ]
+        );
+    }
+
+    #[test]
+    fn unmerged_file() {
+        let p = parse_status("u UU N... 100644 100644 100644 100644 a b c both.ts\0");
+        assert_eq!(p.changes, vec![change("both.ts", Area::Unstaged, "U")]);
+    }
+
+    #[test]
+    fn stashes_and_branches() {
+        assert_eq!(
+            parse_stashes("stash@{0}\0On main: wip\nstash@{12}\0older"),
+            vec![
+                Stash {
+                    index: 0,
+                    message: "On main: wip".into()
+                },
+                Stash {
+                    index: 12,
+                    message: "older".into()
+                },
+            ]
+        );
+        let branches = parse_branches(
+            "refs/heads/main\0*\0origin/main\nrefs/heads/dev\0 \0\nrefs/remotes/origin/HEAD\0 \0\nrefs/remotes/origin/main\0 \0",
+        );
+        assert_eq!(
+            branches,
+            vec![
+                Branch {
+                    name: "main".into(),
+                    current: true,
+                    remote: false,
+                    upstream: Some("origin/main".into())
+                },
+                Branch {
+                    name: "dev".into(),
+                    current: false,
+                    remote: false,
+                    upstream: None
+                },
+                Branch {
+                    name: "origin/main".into(),
+                    current: false,
+                    remote: true,
+                    upstream: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn relative_paths_only() {
+        assert!(safe_relative("src/a.ts"));
+        assert!(safe_relative("./a.ts"));
+        assert!(!safe_relative(""));
+        assert!(!safe_relative("../a.ts"));
+        assert!(!safe_relative("src/../../a.ts"));
+        assert!(!safe_relative("/etc/passwd"));
+        #[cfg(windows)]
+        assert!(!safe_relative(r"C:\Windows\a.txt"));
+    }
+
+    #[test]
+    fn names_cannot_look_like_flags() {
+        assert!(safe_name("feature/x"));
+        assert!(!safe_name("-f"));
+        assert!(!safe_name("--force"));
+        assert!(!safe_name(""));
+    }
+
+    #[test]
+    fn writes_stay_in_text_folders() {
+        assert!(writable("sign-off.json"));
+        assert!(writable("messages/en.json"));
+        assert!(writable("test-sm/flows/a.json"));
+        assert!(!writable("messages"));
+        assert!(!writable("messages/en.ts"));
+        assert!(!writable("other/en.json"));
+        assert!(!writable("messages/../package.json"));
+        assert!(!writable("./messages/en.json"));
+        assert!(!writable("/messages/en.json"));
+        assert!(!writable("sub/sign-off.json"));
+    }
+
+    #[test]
+    fn tail_keeps_the_end() {
+        assert_eq!(tail("abcdef", 3), "def");
+        assert_eq!(tail("ab", 3), "ab");
+    }
 }
