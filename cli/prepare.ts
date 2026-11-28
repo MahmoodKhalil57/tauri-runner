@@ -3,8 +3,12 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, 
 import path from "node:path";
 
 const root = process.cwd();
-const app = path.join(root, "node_modules", ".cache", "tauri-runner");
+const command = process.argv[2];
+const cache = path.join(root, "node_modules", ".cache");
+const shared = path.join(cache, "tauri-runner");
+const app = command === "build" ? path.join(cache, "tauri-runner-build") : shared;
 const out = path.join(app, "src-tauri");
+const target = path.join(cache, "tauri-runner-target");
 const rel = (to: string) => path.relative(out, to).split(path.sep).join("/");
 const bin = path.join(root, "node_modules", ".bin", "tauri");
 const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as {
@@ -15,6 +19,7 @@ const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as
 const brandingFile = path.join(root, "base-seed/globals/branding.json");
 const branding = existsSync(brandingFile) ? (JSON.parse(readFileSync(brandingFile, "utf8")) as { name?: string }) : {};
 const title = branding.name ?? pkg.name;
+const dev = command !== "build";
 const spec = pkg.dependencies?.["tauri-runner"] ?? "";
 const tag = /#(v[\w.-]+)$/.exec(spec)?.[1];
 const crate = tag
@@ -71,7 +76,7 @@ write(
       $schema: rel(path.join(root, "node_modules/@tauri-apps/cli/config.schema.json")),
       productName: title,
       version: pkg.version ?? "0.1.0",
-      identifier: `com.${crateName.replace(/_/g, "")}.desktop`,
+      identifier: `com.${crateName.replace(/_/g, "")}.desktop${dev ? ".dev" : ""}`,
       build: {
         frontendDist: rel(path.join(root, "dist-desktop")),
         devUrl: "http://localhost:5299",
@@ -80,7 +85,15 @@ write(
       },
       app: {
         windows: [
-          { title, width: 1280, height: 860, minWidth: 360, minHeight: 600, resizable: true, fullscreen: false },
+          {
+            title: dev ? `${title} (dev)` : title,
+            width: 1280,
+            height: 860,
+            minWidth: 360,
+            minHeight: 600,
+            resizable: true,
+            fullscreen: false,
+          },
         ],
         security: { csp: null },
       },
@@ -108,7 +121,7 @@ console.log(`The desktop shell for ${title} is ready${tag ? ` with tauri-runner 
 
 function install() {
   const local = process.env.LOCALAPPDATA;
-  const built = path.join(out, "target", "release", `${crateName}.exe`);
+  const built = path.join(target, "release", `${crateName}.exe`);
   if (process.platform !== "win32" || !local || !existsSync(built)) return;
   const dir = path.join(local, title);
   const exe = path.join(dir, `${title}.exe`);
@@ -121,13 +134,17 @@ function install() {
   }
   if (existsSync(exe)) renameSync(exe, existsSync(old) ? path.join(dir, `${title}.${Date.now()}.old.exe`) : old);
   copyFileSync(built, exe);
-  writeFileSync(path.join(app, "installed.json"), JSON.stringify({ path: exe }, null, 2) + "\n");
+  writeFileSync(path.join(shared, "installed.json"), JSON.stringify({ path: exe }, null, 2) + "\n");
   console.log(`Installed ${title} at ${exe}.`);
 }
 
-const command = process.argv[2];
 if (command === "dev" || command === "build") {
-  const run = spawnSync(bin, [command, ...process.argv.slice(3)], { cwd: app, stdio: "inherit", shell: true });
+  const run = spawnSync(bin, [command, ...process.argv.slice(3)], {
+    cwd: app,
+    stdio: "inherit",
+    shell: true,
+    env: { ...process.env, CARGO_TARGET_DIR: target },
+  });
   if (command === "build" && run.status === 0) install();
   process.exit(run.status ?? 1);
 }
