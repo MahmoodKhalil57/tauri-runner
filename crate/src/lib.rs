@@ -73,7 +73,11 @@ impl Provider {
 fn command(provider: Provider, args: &[&str]) -> Outcome<Command> {
     for launcher in provider.launchers() {
         let mut probe = Command::new(launcher[0]);
-        probe.args(&launcher[1..]).arg("--version").stdout(Stdio::null()).stderr(Stdio::null());
+        probe
+            .args(&launcher[1..])
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         hide(&mut probe);
         if probe.status().map(|s| s.success()).unwrap_or(false) {
             let mut c = Command::new(launcher[0]);
@@ -97,7 +101,10 @@ fn hide(command: &mut Command) {
 
 fn quiet(mut command: Command) -> Outcome<(bool, String)> {
     let out = command.stdin(Stdio::null()).output()?;
-    Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string()))
+    Ok((
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).trim().to_string(),
+    ))
 }
 
 fn status_of(provider: Provider) -> Outcome<Status> {
@@ -105,9 +112,15 @@ fn status_of(provider: Provider) -> Outcome<Status> {
         Provider::GitHub => {
             let (ok, login) = quiet(command(provider, &["api", "user", "--jq", ".login"])?)?;
             Ok(if ok && !login.is_empty() {
-                Status { connected: true, account: Some(format!("@{login}")) }
+                Status {
+                    connected: true,
+                    account: Some(format!("@{login}")),
+                }
             } else {
-                Status { connected: false, account: None }
+                Status {
+                    connected: false,
+                    account: None,
+                }
             })
         }
         Provider::Cloudflare => {
@@ -119,8 +132,14 @@ fn status_of(provider: Provider) -> Outcome<Status> {
             }
             let (_, text) = quiet(command(provider, &["whoami", "--json"])?)?;
             Ok(match serde_json::from_str::<WhoAmI>(&text) {
-                Ok(w) if w.logged_in => Status { connected: true, account: w.email },
-                _ => Status { connected: false, account: None },
+                Ok(w) if w.logged_in => Status {
+                    connected: true,
+                    account: w.email,
+                },
+                _ => Status {
+                    connected: false,
+                    account: None,
+                },
             })
         }
     }
@@ -145,7 +164,16 @@ struct Pending(Mutex<Option<Login>>);
 
 fn login_args(provider: Provider) -> &'static [&'static str] {
     match provider {
-        Provider::GitHub => &["auth", "login", "--hostname", "github.com", "--web", "--git-protocol", "https", "--skip-ssh-key"],
+        Provider::GitHub => &[
+            "auth",
+            "login",
+            "--hostname",
+            "github.com",
+            "--web",
+            "--git-protocol",
+            "https",
+            "--skip-ssh-key",
+        ],
         Provider::Cloudflare => &["login", "--device", "--browser=false"],
     }
 }
@@ -168,7 +196,9 @@ fn found(provider: Provider, seen: &[String]) -> Option<LoginStep> {
         }),
         Provider::Cloudflare => {
             let at = seen.iter().position(|l| l.contains("enter the code"))?;
-            seen.get(at + 1).map(|l| l.trim().to_string()).filter(|c| !c.is_empty())
+            seen.get(at + 1)
+                .map(|l| l.trim().to_string())
+                .filter(|c| !c.is_empty())
         }
     }?;
     Some(LoginStep { code, url })
@@ -176,9 +206,25 @@ fn found(provider: Provider, seen: &[String]) -> Option<LoginStep> {
 
 fn start_login(provider: Provider) -> Outcome<(LoginStep, Login)> {
     let mut c = command(provider, login_args(provider))?;
-    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
     let (tx, lines) = channel();
-    for pipe in [child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>), child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>)].into_iter().flatten() {
+    for pipe in [
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    {
         let tx = tx.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
@@ -199,7 +245,11 @@ fn start_login(provider: Provider) -> Outcome<(LoginStep, Login)> {
             Ok(line) => seen.push(line),
             Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {
                 let _ = child.kill();
-                let said = seen.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).last().unwrap_or("no output");
+                let said = seen
+                    .iter()
+                    .map(|l| l.trim())
+                    .rfind(|l| !l.is_empty())
+                    .unwrap_or("no output");
                 return fail(format!("The sign-in didn't start: {said}"));
             }
         }
@@ -229,7 +279,12 @@ async fn login_finish(provider: String, pending: State<'_, Pending>) -> Outcome<
         let done = login.child.wait()?;
         login.seen.extend(login.lines.try_iter());
         if !done.success() {
-            let said = login.seen.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).last().unwrap_or("it stopped");
+            let said = login
+                .seen
+                .iter()
+                .map(|l| l.trim())
+                .rfind(|l| !l.is_empty())
+                .unwrap_or("it stopped");
             return fail(format!("The sign-in didn't finish: {said}"));
         }
         status_of(provider)
@@ -273,7 +328,12 @@ pub struct LocalText {
     text: String,
 }
 
-fn texts_under(root: &std::path::Path, dir: &std::path::Path, ext: &str, out: &mut Vec<LocalText>) -> std::io::Result<()> {
+fn texts_under(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    ext: &str,
+    out: &mut Vec<LocalText>,
+) -> std::io::Result<()> {
     if !dir.is_dir() {
         return Ok(());
     }
@@ -287,8 +347,15 @@ fn texts_under(root: &std::path::Path, dir: &std::path::Path, ext: &str, out: &m
                 texts_under(root, &path, ext, out)?;
             }
         } else if kind.is_file() && path.extension().is_some_and(|e| e == ext) {
-            let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-            out.push(LocalText { path: rel, text: std::fs::read_to_string(&path)? });
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(LocalText {
+                path: rel,
+                text: std::fs::read_to_string(&path)?,
+            });
         }
     }
     Ok(())
@@ -303,7 +370,11 @@ fn git(dir: &std::path::Path, args: &[&str]) -> Option<String> {
     (out.status.success() && !text.is_empty()).then_some(text)
 }
 
-fn files_under(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<LocalFile>) -> std::io::Result<()> {
+fn files_under(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    out: &mut Vec<LocalFile>,
+) -> std::io::Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -312,8 +383,15 @@ fn files_under(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<Loca
         if kind.is_dir() {
             files_under(root, &path, out)?;
         } else if kind.is_file() {
-            let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-            out.push(LocalFile { path: rel, size: entry.metadata()?.len() });
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(LocalFile {
+                path: rel,
+                size: entry.metadata()?.len(),
+            });
         }
     }
     Ok(())
@@ -370,7 +448,11 @@ fn run_git(dir: &std::path::Path, args: &[&str]) -> Outcome<String> {
         Ok(said(&out.stdout))
     } else {
         let err = said(&out.stderr);
-        fail(if err.is_empty() { said(&out.stdout) } else { err })
+        fail(if err.is_empty() {
+            said(&out.stdout)
+        } else {
+            err
+        })
     }
 }
 
@@ -382,7 +464,9 @@ fn replace(folder: &str, path: &str, base64: &str, message: &str) -> Outcome<Rep
     }
     let rel = std::path::Path::new(path);
     let safe = path.starts_with("public/")
-        && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        && rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
     if !safe {
         return fail("OmniSaaS only replaces files inside a project's public folder.");
     }
@@ -392,18 +476,28 @@ fn replace(folder: &str, path: &str, base64: &str, message: &str) -> Outcome<Rep
     std::fs::write(root.join(rel), bytes)?;
     run_git(root, &["add", "--", path])?;
     if run_git(root, &["diff", "--cached", "--quiet", "--", path]).is_ok() {
-        return fail(format!("The new {path} is the same as the live one, so there was nothing to change."));
+        return fail(format!(
+            "The new {path} is the same as the live one, so there was nothing to change."
+        ));
     }
     run_git(root, &["commit", "-m", message, "--", path])?;
     let commit = run_git(root, &["rev-parse", "HEAD"])?;
     run_git(root, &["push"]).map_err(|e| {
-        Error::Message(format!("Committed {} but couldn't push it to GitHub: {e}", &commit[..7.min(commit.len())]))
+        Error::Message(format!(
+            "Committed {} but couldn't push it to GitHub: {e}",
+            &commit[..7.min(commit.len())]
+        ))
     })?;
     Ok(Replaced { commit })
 }
 
 #[tauri::command]
-async fn replace_file(folder: String, path: String, base64: String, message: String) -> Outcome<Replaced> {
+async fn replace_file(
+    folder: String,
+    path: String,
+    base64: String,
+    message: String,
+) -> Outcome<Replaced> {
     tauri::async_runtime::spawn_blocking(move || replace(&folder, &path, &base64, &message))
         .await
         .map_err(|e| Error::Message(format!("The replacement stopped: {e}")))?
@@ -430,7 +524,11 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
-                app.handle().plugin(tauri_plugin_log::Builder::default().level(log::LevelFilter::Info).build())?;
+                app.handle().plugin(
+                    tauri_plugin_log::Builder::default()
+                        .level(log::LevelFilter::Info)
+                        .build(),
+                )?;
             }
             Ok(())
         })
