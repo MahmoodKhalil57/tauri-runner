@@ -907,6 +907,13 @@ fn texts_of(folder: &str) -> Outcome<Vec<LocalText>> {
     for dir in TEXT_DIRS {
         texts_under(root, &root.join(dir), "json", &mut texts)?;
     }
+    let package = root.join("package.json");
+    if package.is_file() {
+        texts.push(LocalText {
+            path: "package.json".to_string(),
+            text: std::fs::read_to_string(package)?,
+        });
+    }
     let sign_off = root.join(SIGN_OFF);
     if sign_off.is_file() {
         texts.push(LocalText {
@@ -1049,6 +1056,66 @@ fn run_program(folder: &str, tool: &Tool) -> Outcome<ToolRun> {
     })
 }
 
+fn script_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '.' | '_' | '-'))
+}
+
+fn start_script(folder: &str, script: &str) -> Outcome<()> {
+    let root = project(folder)?;
+    if !script_name(script) {
+        return fail(format!("{script} isn't a script name OmniSaaS can run."));
+    }
+    let package: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("package.json"))?)
+            .map_err(|e| Error::Message(format!("package.json can't be read: {e}")))?;
+    if package
+        .get("scripts")
+        .and_then(|s| s.get(script))
+        .and_then(|s| s.as_str())
+        .is_none()
+    {
+        return fail(format!("package.json has no script called {script}."));
+    }
+    let mut path = std::env::var_os("PATH").unwrap_or_default();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let fallback = std::path::Path::new(&local).join("vite-plus/data/fallback-bin");
+        if fallback.is_dir() {
+            let mut parts = vec![fallback];
+            parts.extend(std::env::split_paths(&path));
+            path = std::env::join_paths(parts).unwrap_or(path);
+        }
+    }
+    #[cfg(windows)]
+    let mut c = {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new("cmd");
+        c.args(["/k", "bun", "run", script])
+            .creation_flags(0x0000_0010);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut c = {
+        let mut c = Command::new("bun");
+        c.args(["run", script]);
+        c
+    };
+    c.current_dir(root).env("PATH", path);
+    c.spawn()?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn run_script(folder: String, script: String) -> Outcome<()> {
+    blocking("Starting the script", move || {
+        start_script(&folder, &script)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn run_tool(folder: String, tool: Tool) -> Outcome<ToolRun> {
     blocking("The tool", move || run_program(&folder, &tool)).await
@@ -1069,7 +1136,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             git_do,
             read_texts,
             write_text,
-            run_tool
+            run_tool,
+            run_script
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -1231,6 +1299,15 @@ mod tests {
         assert!(!writable("./messages/en.json"));
         assert!(!writable("/messages/en.json"));
         assert!(!writable("sub/sign-off.json"));
+    }
+
+    #[test]
+    fn script_names() {
+        assert!(script_name("desktop:dev"));
+        assert!(script_name("test:checks"));
+        assert!(!script_name("-x"));
+        assert!(!script_name("dev && rm"));
+        assert!(!script_name(""));
     }
 
     #[test]
