@@ -972,6 +972,7 @@ pub enum Tool {
     Features,
     Gate,
     SignOff { ids: Vec<String>, by: String },
+    WorkerStatus,
 }
 
 #[derive(Serialize)]
@@ -1006,6 +1007,14 @@ fn tool_command(tool: &Tool) -> Outcome<(&'static str, Vec<String>)> {
         Tool::Checks => ("bun", own(&["run", "test:checks"])),
         Tool::Features => ("bun", own(&["run", "test:features"])),
         Tool::Gate => ("node", own(&["node_modules/test-runner/cli/gate.ts", "."])),
+        Tool::WorkerStatus => (
+            "node",
+            own(&[
+                "node_modules/wrangler/bin/wrangler.js",
+                "deployments",
+                "status",
+            ]),
+        ),
         Tool::SignOff { ids, by } => {
             if ids.is_empty() {
                 return fail("Choose at least one item to sign off.");
