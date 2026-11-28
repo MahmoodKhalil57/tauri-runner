@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -1064,7 +1065,14 @@ fn script_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '.' | '_' | '-'))
 }
 
-fn start_script(folder: &str, script: &str) -> Outcome<()> {
+#[derive(Default)]
+struct Running(Mutex<HashMap<(String, String), Child>>);
+
+fn prune(running: &mut HashMap<(String, String), Child>) {
+    running.retain(|_, child| matches!(child.try_wait(), Ok(None)));
+}
+
+fn start_script(folder: &str, script: &str) -> Outcome<Child> {
     let root = project(folder)?;
     if !script_name(script) {
         return fail(format!("{script} isn't a script name OmniSaaS can run."));
@@ -1104,16 +1112,66 @@ fn start_script(folder: &str, script: &str) -> Outcome<()> {
         c
     };
     c.current_dir(root).env("PATH", path);
-    c.spawn()?;
+    Ok(c.spawn()?)
+}
+
+fn stop_tree(child: &mut Child) -> Outcome<()> {
+    #[cfg(windows)]
+    {
+        let mut kill = Command::new("taskkill");
+        kill.args(["/PID", &child.id().to_string(), "/T", "/F"]);
+        hide(&mut kill);
+        kill.output()?;
+    }
+    #[cfg(not(windows))]
+    child.kill()?;
+    child.wait()?;
     Ok(())
 }
 
 #[tauri::command]
-async fn run_script(folder: String, script: String) -> Outcome<()> {
-    blocking("Starting the script", move || {
-        start_script(&folder, &script)
-    })
-    .await
+fn run_script(folder: String, script: String, running: State<'_, Running>) -> Outcome<()> {
+    let mut all = running
+        .0
+        .lock()
+        .map_err(|_| Error::Message("The script list is locked.".into()))?;
+    prune(&mut all);
+    let key = (folder, script);
+    if all.contains_key(&key) {
+        return fail(format!("{} is already running.", key.1));
+    }
+    let child = start_script(&key.0, &key.1)?;
+    all.insert(key, child);
+    Ok(())
+}
+
+#[tauri::command]
+fn stop_script(folder: String, script: String, running: State<'_, Running>) -> Outcome<()> {
+    let mut all = running
+        .0
+        .lock()
+        .map_err(|_| Error::Message("The script list is locked.".into()))?;
+    prune(&mut all);
+    match all.remove(&(folder, script.clone())) {
+        Some(mut child) => stop_tree(&mut child),
+        None => fail(format!("{script} isn't running.")),
+    }
+}
+
+#[tauri::command]
+fn running_scripts(folder: String, running: State<'_, Running>) -> Outcome<Vec<String>> {
+    let mut all = running
+        .0
+        .lock()
+        .map_err(|_| Error::Message("The script list is locked.".into()))?;
+    prune(&mut all);
+    let mut names: Vec<String> = all
+        .keys()
+        .filter(|(f, _)| *f == folder)
+        .map(|(_, s)| s.clone())
+        .collect();
+    names.sort();
+    Ok(names)
 }
 
 #[tauri::command]
@@ -1125,6 +1183,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(Pending::default())
+        .manage(Running::default())
         .invoke_handler(tauri::generate_handler![
             connection_status,
             login_begin,
@@ -1137,7 +1196,9 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             read_texts,
             write_text,
             run_tool,
-            run_script
+            run_script,
+            stop_script,
+            running_scripts
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
