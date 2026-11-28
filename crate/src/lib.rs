@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -1065,13 +1064,6 @@ fn script_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '.' | '_' | '-'))
 }
 
-#[derive(Default)]
-struct Running(Mutex<HashMap<(String, String), Child>>);
-
-fn prune(running: &mut HashMap<(String, String), Child>) {
-    running.retain(|_, child| matches!(child.try_wait(), Ok(None)));
-}
-
 fn start_script(folder: &str, script: &str) -> Outcome<Child> {
     let root = project(folder)?;
     if !script_name(script) {
@@ -1115,63 +1107,150 @@ fn start_script(folder: &str, script: &str) -> Outcome<Child> {
     Ok(c.spawn()?)
 }
 
-fn stop_tree(child: &mut Child) -> Outcome<()> {
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    script: String,
+    pid: u32,
+    started: u64,
+}
+
+#[cfg(windows)]
+fn started_at(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    const STILL_ACTIVE: u32 = 259;
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    let mut code = 0u32;
+    // SAFETY: the handle is checked for null, used only with the out-pointers above and closed once.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let alive = GetExitCodeProcess(handle, &mut code) != 0 && code == STILL_ACTIVE;
+        let timed = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+        CloseHandle(handle);
+        (alive && timed)
+            .then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+}
+
+#[cfg(not(windows))]
+fn started_at(pid: u32) -> Option<u64> {
+    std::path::Path::new(&format!("/proc/{pid}"))
+        .exists()
+        .then_some(0)
+}
+
+fn ledger(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("node_modules/.cache/tauri-runner/running")
+}
+
+fn entry_file(root: &std::path::Path, script: &str) -> std::path::PathBuf {
+    let name: String = script.bytes().map(|b| format!("{b:02x}")).collect();
+    ledger(root).join(format!("{name}.json"))
+}
+
+fn live(file: &std::path::Path) -> Option<Entry> {
+    let entry: Entry = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    if started_at(entry.pid) == Some(entry.started) {
+        Some(entry)
+    } else {
+        let _ = std::fs::remove_file(file);
+        None
+    }
+}
+
+fn running_in(folder: &str) -> Outcome<Vec<String>> {
+    let root = project(folder)?;
+    let Ok(files) = std::fs::read_dir(ledger(root)) else {
+        return Ok(Vec::new());
+    };
+    let mut names: Vec<String> = files
+        .flatten()
+        .filter_map(|f| live(&f.path()))
+        .map(|e| e.script)
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+fn launch(folder: &str, script: &str) -> Outcome<()> {
+    let root = project(folder)?;
+    let file = entry_file(root, script);
+    if live(&file).is_some() {
+        return fail(format!("{script} is already running."));
+    }
+    let child = start_script(folder, script)?;
+    let pid = child.id();
+    let started = started_at(pid).unwrap_or_default();
+    std::fs::create_dir_all(ledger(root))?;
+    let entry = Entry {
+        script: script.to_string(),
+        pid,
+        started,
+    };
+    std::fs::write(
+        &file,
+        serde_json::to_string(&entry).map_err(|e| Error::Message(e.to_string()))?,
+    )?;
+    Ok(())
+}
+
+fn stop(folder: &str, script: &str) -> Outcome<()> {
+    let root = project(folder)?;
+    let file = entry_file(root, script);
+    let Some(entry) = live(&file) else {
+        return fail(format!("{script} isn't running."));
+    };
     #[cfg(windows)]
     {
         let mut kill = Command::new("taskkill");
-        kill.args(["/PID", &child.id().to_string(), "/T", "/F"]);
+        kill.args(["/PID", &entry.pid.to_string(), "/T", "/F"]);
         hide(&mut kill);
         kill.output()?;
     }
     #[cfg(not(windows))]
-    child.kill()?;
-    child.wait()?;
+    {
+        Command::new("kill")
+            .args(["-TERM", &entry.pid.to_string()])
+            .output()?;
+    }
+    std::fs::remove_file(&file)?;
     Ok(())
 }
 
 #[tauri::command]
-fn run_script(folder: String, script: String, running: State<'_, Running>) -> Outcome<()> {
-    let mut all = running
-        .0
-        .lock()
-        .map_err(|_| Error::Message("The script list is locked.".into()))?;
-    prune(&mut all);
-    let key = (folder, script);
-    if all.contains_key(&key) {
-        return fail(format!("{} is already running.", key.1));
-    }
-    let child = start_script(&key.0, &key.1)?;
-    all.insert(key, child);
-    Ok(())
+async fn run_script(folder: String, script: String) -> Outcome<()> {
+    blocking("Starting the script", move || launch(&folder, &script)).await
 }
 
 #[tauri::command]
-fn stop_script(folder: String, script: String, running: State<'_, Running>) -> Outcome<()> {
-    let mut all = running
-        .0
-        .lock()
-        .map_err(|_| Error::Message("The script list is locked.".into()))?;
-    prune(&mut all);
-    match all.remove(&(folder, script.clone())) {
-        Some(mut child) => stop_tree(&mut child),
-        None => fail(format!("{script} isn't running.")),
-    }
+async fn stop_script(folder: String, script: String) -> Outcome<()> {
+    blocking("Stopping the script", move || stop(&folder, &script)).await
 }
 
 #[tauri::command]
-fn running_scripts(folder: String, running: State<'_, Running>) -> Outcome<Vec<String>> {
-    let mut all = running
-        .0
-        .lock()
-        .map_err(|_| Error::Message("The script list is locked.".into()))?;
-    prune(&mut all);
-    let mut names: Vec<String> = all
-        .keys()
-        .filter(|(f, _)| *f == folder)
-        .map(|(_, s)| s.clone())
-        .collect();
-    names.sort();
-    Ok(names)
+async fn running_scripts(folder: String) -> Outcome<Vec<String>> {
+    blocking("Listing running scripts", move || running_in(&folder)).await
+}
+
+fn run_from_shortcut() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) != Some("--run") {
+        return;
+    }
+    let code = match (args.get(2), args.get(3)) {
+        (Some(folder), Some(script)) => i32::from(launch(folder, script).is_err()),
+        _ => 2,
+    };
+    std::process::exit(code);
 }
 
 #[tauri::command]
@@ -1180,10 +1259,10 @@ async fn run_tool(folder: String, tool: Tool) -> Outcome<ToolRun> {
 }
 
 pub fn run(context: tauri::Context<tauri::Wry>) {
+    run_from_shortcut();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(Pending::default())
-        .manage(Running::default())
         .invoke_handler(tauri::generate_handler![
             connection_status,
             login_begin,
@@ -1360,6 +1439,38 @@ mod tests {
         assert!(!writable("./messages/en.json"));
         assert!(!writable("/messages/en.json"));
         assert!(!writable("sub/sign-off.json"));
+    }
+
+    #[test]
+    fn ledger_keeps_live_entries_and_drops_reused_pids() {
+        let dir = std::env::temp_dir().join(format!("tauri-runner-ledger-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("entry.json");
+        let pid = std::process::id();
+        let started = started_at(pid).expect("this process is running");
+        let write = |started: u64| {
+            let entry = Entry {
+                script: "desktop:dev".into(),
+                pid,
+                started,
+            };
+            std::fs::write(&file, serde_json::to_string(&entry).unwrap()).unwrap();
+        };
+        write(started);
+        assert_eq!(live(&file).map(|e| e.script), Some("desktop:dev".into()));
+        write(started + 1);
+        assert!(live(&file).is_none());
+        assert!(!file.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn entry_files_have_safe_names() {
+        let root = std::path::Path::new("C:/p");
+        assert_eq!(
+            entry_file(root, "desktop:dev"),
+            ledger(root).join("6465736b746f703a646576.json")
+        );
     }
 
     #[test]

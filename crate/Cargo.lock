@@ -3825,7 +3825,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-runner"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "base64 0.23.1",
  "log",
@@ -3835,6 +3835,7 @@ dependencies = [
  "tauri-plugin-log",
  "tauri-plugin-opener",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
