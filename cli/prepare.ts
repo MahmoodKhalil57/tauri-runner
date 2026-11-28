@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const root = process.cwd();
@@ -106,8 +106,28 @@ if (!existsSync(path.join(out, "icons/icon.ico")) && existsSync(icon)) {
 }
 console.log(`The desktop shell for ${title} is ready${tag ? ` with tauri-runner ${tag}` : ""}.`);
 
+function install() {
+  const local = process.env.LOCALAPPDATA;
+  const built = path.join(out, "target", "release", `${crateName}.exe`);
+  if (process.platform !== "win32" || !local || !existsSync(built)) return;
+  const dir = path.join(local, title);
+  const exe = path.join(dir, `${title}.exe`);
+  const old = path.join(dir, `${title}.old.exe`);
+  mkdirSync(dir, { recursive: true });
+  try {
+    rmSync(old, { force: true });
+  } catch {
+    console.log(`${old} is still running, so it stays until it closes.`);
+  }
+  if (existsSync(exe)) renameSync(exe, existsSync(old) ? path.join(dir, `${title}.${Date.now()}.old.exe`) : old);
+  copyFileSync(built, exe);
+  writeFileSync(path.join(app, "installed.json"), JSON.stringify({ path: exe }, null, 2) + "\n");
+  console.log(`Installed ${title} at ${exe}.`);
+}
+
 const command = process.argv[2];
 if (command === "dev" || command === "build") {
   const run = spawnSync(bin, [command, ...process.argv.slice(3)], { cwd: app, stdio: "inherit", shell: true });
+  if (command === "build" && run.status === 0) install();
   process.exit(run.status ?? 1);
 }

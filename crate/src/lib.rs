@@ -1250,6 +1250,144 @@ async fn running_scripts(folder: String) -> Outcome<Vec<String>> {
     blocking("Listing running scripts", move || running_in(&folder)).await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppState {
+    installed: bool,
+    running: bool,
+}
+
+fn installed_app(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    let text =
+        std::fs::read_to_string(root.join("node_modules/.cache/tauri-runner/installed.json"))
+            .ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let path = std::path::PathBuf::from(value.get("path")?.as_str()?);
+    path.is_file().then_some(path)
+}
+
+fn same_app(found: &std::path::Path, app: &std::path::Path) -> bool {
+    let lower = |p: &std::path::Path| p.to_string_lossy().to_lowercase();
+    let old = app.with_extension("old.exe");
+    lower(found) == lower(app) || lower(found) == lower(&old)
+}
+
+#[cfg(windows)]
+fn processes_of(app: &std::path::Path) -> Vec<u32> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    let mut pids = vec![0u32; 4096];
+    let mut bytes = 0u32;
+    // SAFETY: the buffer and its byte length match, and EnumProcesses writes at most that many bytes.
+    let listed = unsafe {
+        EnumProcesses(
+            pids.as_mut_ptr(),
+            (pids.len() * std::mem::size_of::<u32>()) as u32,
+            &mut bytes,
+        )
+    };
+    if listed == 0 {
+        return Vec::new();
+    }
+    pids.truncate(bytes as usize / std::mem::size_of::<u32>());
+    pids.into_iter()
+        .filter(|&pid| {
+            let mut name = vec![0u16; 32768];
+            let mut size = name.len() as u32;
+            // SAFETY: the handle is checked for null, the name buffer holds `size` units, and the handle is closed once.
+            let path = unsafe {
+                let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                if handle.is_null() {
+                    return false;
+                }
+                let ok = QueryFullProcessImageNameW(
+                    handle,
+                    PROCESS_NAME_WIN32,
+                    name.as_mut_ptr(),
+                    &mut size,
+                );
+                CloseHandle(handle);
+                if ok == 0 {
+                    return false;
+                }
+                String::from_utf16_lossy(&name[..size as usize])
+            };
+            same_app(std::path::Path::new(&path), app)
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn processes_of(_app: &std::path::Path) -> Vec<u32> {
+    Vec::new()
+}
+
+fn app_state_of(folder: &str) -> Outcome<AppState> {
+    let root = project(folder)?;
+    Ok(match installed_app(root) {
+        Some(app) => AppState {
+            installed: true,
+            running: !processes_of(&app).is_empty(),
+        },
+        None => AppState {
+            installed: false,
+            running: false,
+        },
+    })
+}
+
+fn start_installed(folder: &str) -> Outcome<()> {
+    let root = project(folder)?;
+    let Some(app) = installed_app(root) else {
+        return fail("Build the desktop app first.");
+    };
+    if !processes_of(&app).is_empty() {
+        return fail("The desktop app is already running.");
+    }
+    Command::new(&app)
+        .current_dir(app.parent().unwrap_or(root))
+        .env_remove("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+        .spawn()?;
+    Ok(())
+}
+
+fn quit_installed(folder: &str) -> Outcome<()> {
+    let root = project(folder)?;
+    let Some(app) = installed_app(root) else {
+        return fail("Build the desktop app first.");
+    };
+    let pids = processes_of(&app);
+    if pids.is_empty() {
+        return fail("The desktop app isn't running.");
+    }
+    for pid in pids {
+        let mut kill = Command::new("taskkill");
+        kill.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        hide(&mut kill);
+        kill.output()?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn app_state(folder: String) -> Outcome<AppState> {
+    blocking("Checking the desktop app", move || app_state_of(&folder)).await
+}
+
+#[tauri::command]
+async fn start_app(folder: String) -> Outcome<()> {
+    blocking("Starting the desktop app", move || start_installed(&folder)).await
+}
+
+#[tauri::command]
+async fn quit_app(folder: String) -> Outcome<()> {
+    blocking("Quitting the desktop app", move || quit_installed(&folder)).await
+}
+
 fn run_from_shortcut() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) != Some("--run") {
@@ -1286,7 +1424,10 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             run_tool,
             run_script,
             stop_script,
-            running_scripts
+            running_scripts,
+            app_state,
+            start_app,
+            quit_app
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -1480,6 +1621,23 @@ mod tests {
             entry_file(root, "desktop:dev"),
             ledger(root).join("6465736b746f703a646576.json")
         );
+    }
+
+    #[test]
+    fn the_renamed_old_copy_counts_as_the_app() {
+        let app = std::path::Path::new("C:/Users/me/AppData/Local/OmniSaaS/OmniSaaS.exe");
+        assert!(same_app(
+            std::path::Path::new("c:/users/me/appdata/local/omnisaas/omnisaas.exe"),
+            app
+        ));
+        assert!(same_app(
+            std::path::Path::new("C:/Users/me/AppData/Local/OmniSaaS/OmniSaaS.old.exe"),
+            app
+        ));
+        assert!(!same_app(
+            std::path::Path::new("C:/p/target/debug/omnisaas.exe"),
+            app
+        ));
     }
 
     #[test]
