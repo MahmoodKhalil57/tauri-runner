@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.5",
-    "saastemlycrm-design-system": "git+https://github.com/MahmoodKhalil57/saastemlycrm-design-system.git#v1.17.3"
+    "saastemlycrm-design-system": "git+https://github.com/MahmoodKhalil57/saastemlycrm-design-system.git#v1.17.4"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
