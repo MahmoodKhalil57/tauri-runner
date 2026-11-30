@@ -5,7 +5,7 @@
       "name": "tauri-runner",
       "dependencies": {
         "@tauri-apps/api": "^2.12.5",
-        "saastemlycrm-design-system": "git+https://github.com/MahmoodKhalil57/saastemlycrm-design-system.git#923fef439f518b37fa664def00a2b38cc4e18e2f",
+        "saastemlycrm-design-system": "git+https://github.com/MahmoodKhalil57/saastemlycrm-design-system.git#v1.17.4",
       },
       "devDependencies": {
         "@types/node": "^26.6.6",
@@ -721,7 +721,7 @@
 
     "resolve-pkg-maps": ["resolve-pkg-maps@1.0.0", "", {}, "sha512-seS2Tj26TBVOC2NIc2rOe2y2ZO7efxITtLZcGSOnHHNOQ7CkiUBfw0Iw2ck6xkIhPwLhKNLS8BO+hEpngQlqzw=="],
 
-    "saastemlycrm-design-system": ["saastemlycrm-design-system@github:MahmoodKhalil57/saastemlycrm-design-system#923fef4", { "dependencies": { "@faker-js/faker": "10.6.0", "@floating-ui/dom": "^1.8.0", "@iconify-json/devicon": "^1.2.82", "@iconify-json/line-md": "^1.2.16", "@iconify-json/logos": "^1.2.20", "@inlang/paraglide-js": "^3.2.2", "@lit/context": "^1.1.6", "@tailwindcss/vite": "^4.3.5", "class-variance-authority": "^0.7.1", "daisyui": "^5.8.1", "lit": "^3.3.3", "postcss": "^8.5.33", "qs-esm": "^8.0.2", "tailwindcss": "^4.3.5", "unplugin-icons": "^24.0.0", "zod": "4.6.7" }, "peerDependencies": { "payload": "3.94.0" } }, "MahmoodKhalil57-saastemlycrm-design-system-923fef4"],
+    "saastemlycrm-design-system": ["saastemlycrm-design-system@github:MahmoodKhalil57/saastemlycrm-design-system#1f82c26", { "dependencies": { "@faker-js/faker": "10.6.0", "@floating-ui/dom": "^1.8.0", "@iconify-json/devicon": "^1.2.82", "@iconify-json/line-md": "^1.2.16", "@iconify-json/logos": "^1.2.20", "@inlang/paraglide-js": "^3.2.2", "@lit/context": "^1.1.6", "@tailwindcss/vite": "^4.3.5", "class-variance-authority": "^0.7.1", "daisyui": "^5.8.1", "lit": "^3.3.3", "postcss": "^8.5.33", "qs-esm": "^8.0.2", "tailwindcss": "^4.3.5", "unplugin-icons": "^24.0.0", "xstate": "5.33.4", "zod": "4.6.7" }, "peerDependencies": { "payload": "3.94.0" } }, "MahmoodKhalil57-saastemlycrm-design-system-1f82c26"],
 
     "safe-stable-stringify": ["safe-stable-stringify@2.5.0", "", {}, "sha512-b3rppTKm9T+PsVCBEOUR46GWI7fdOs00VKZ1+9c1EWDaDMvjQc6tUwuFyIprgGgTcWoVHSKrU8H31ZHA2e0RHA=="],
 
@@ -814,6 +814,8 @@
     "wrappy": ["wrappy@1.0.2", "", {}, "sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ=="],
 
     "ws": ["ws@8.23.1", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA=="],
+
+    "xstate": ["xstate@5.33.4", "", {}, "sha512-eGNMu3BNqU0Z85P+ouYG5OCZqIABU+QsW6vUieFt9p9gOGs3C+BL10Exg7XdRPSXPQKlP6XoYpYf93r9VmW8mQ=="],
 
     "yuku-core": ["yuku-core@0.19.0", "", { "dependencies": { "@yuku-toolchain/types": "^0.19.0" }, "optionalDependencies": { "@yuku-core/binding-android-arm64": "0.19.0", "@yuku-core/binding-darwin-arm64": "0.19.0", "@yuku-core/binding-darwin-x64": "0.19.0", "@yuku-core/binding-freebsd-x64": "0.19.0", "@yuku-core/binding-linux-arm-gnu": "0.19.0", "@yuku-core/binding-linux-arm-musl": "0.19.0", "@yuku-core/binding-linux-arm64-gnu": "0.19.0", "@yuku-core/binding-linux-arm64-musl": "0.19.0", "@yuku-core/binding-linux-x64-gnu": "0.19.0", "@yuku-core/binding-linux-x64-musl": "0.19.0", "@yuku-core/binding-win32-arm64": "0.19.0", "@yuku-core/binding-win32-x64": "0.19.0" } }, "sha512-kYK9e1XdfirNhkipzW0wmMcSWcVF/CWnuugodfVYRCUwvoBefweL9HzB96OiKEhsx78V5WbUxbJqlizMX869Qg=="],
 
